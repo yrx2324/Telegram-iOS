@@ -1,0 +1,60 @@
+name: Build Telegram 12.9 (iOS 14)
+on: push:
+  branches: [master]
+  paths: ['.github/workflows/build-12.9.yml']
+workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: release-12.9
+          submodules: recursive
+          fetch-depth: 0
+      - name: Free disk space
+        run: |
+          xcrun simctl delete all || true
+          xcrun simctl runtime delete all || true
+          sudo rm -rf /Library/Developer/CoreSimulator/Caches || true
+          df -h /
+      - name: Select Xcode
+        run: |
+          WANT=$(python3 -c "import json;print(json.load(open('versions.json'))['xcode'])")
+          echo "wants Xcode $WANT"
+          if [ -d "/Applications/Xcode_$WANT.app" ]; then
+            sudo xcode-select -s "/Applications/Xcode_$WANT.app/Contents/Developer"
+          else
+            ls /Applications | grep -i xcode
+            sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)/Contents/Developer"
+          fi
+          xcodebuild -version
+      - name: Build IPA
+        run: |
+          set -x
+          OFFSET=$(cat build_number_offset)
+          BUILD_NUMBER=$(( $(git rev-list --count HEAD) + OFFSET ))
+          echo "build number $BUILD_NUMBER"
+          python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
+          python3 -u build-system/Make/Make.py \
+            --overrideXcodeVersion \
+            --bazelUserRoot=/private/var/tmp/_bazel_containerhost \
+            build \
+            --configurationPath=build-system/appstore-configuration.json \
+            --codesigningInformationPath=build-system/fake-codesigning \
+            --configuration=release_arm64 \
+            --buildNumber=$BUILD_NUMBER
+          mkdir -p build/artifacts
+          cp bazel-out/applebin_ios-ios_arm*-opt-ST-*/bin/Telegram/Telegram.ipa build/artifacts/
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Telegram-12.9-ipa
+          path: build/artifacts/*.ipa
+          if-no-files-found: error
+          retention-days: 14
